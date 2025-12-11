@@ -1,0 +1,241 @@
+import React, { useEffect, useRef } from 'react';
+import * as PIXI from 'pixi.js';
+import { Character } from '../models/Character';
+import { createMap } from '../core/MapData';
+import { monsters } from '../core/MonstersData'; 
+import { Dispatch, SetStateAction } from 'react'; 
+
+// --- Configurações assumidas ---
+declare function checkPortal(playerData: Character): void; 
+// -------------------------------
+
+interface GameCanvasProps {
+  player: Character;
+  gainExp: (amount: number) => void;
+  setPlayer: Dispatch<SetStateAction<Character>>; 
+}
+
+const TILE_SIZE = 32; // tamanho do tile em pixels
+
+const GameCanvas: React.FC<GameCanvasProps> = ({ player, gainExp, setPlayer }) => {
+  const canvasRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const app = new PIXI.Application({
+      width: 640, 
+      height: 480, 
+      backgroundColor: 0x1099bb,
+    });
+
+    if (canvasRef.current) {
+      canvasRef.current.appendChild(app.view);
+    }
+    
+    // ... (Renderização do Mapa e Sprites)
+    const map = createMap();
+    map.tiles.forEach((row, y) => {
+      row.forEach((tile, x) => {
+        const graphics = new PIXI.Graphics();
+        graphics.beginFill(tile.color);
+        graphics.drawRect(0, 0, TILE_SIZE, TILE_SIZE);
+        graphics.endFill();
+        graphics.x = x * TILE_SIZE;
+        graphics.y = y * TILE_SIZE;
+        app.stage.addChild(graphics);
+      });
+    });
+
+    const playerGraphics = new PIXI.Graphics();
+    playerGraphics.beginFill(0xff0000);
+    playerGraphics.drawRect(0, 0, TILE_SIZE, TILE_SIZE);
+    playerGraphics.endFill();
+    playerGraphics.x = player.position.x;
+    playerGraphics.y = player.position.y;
+    app.stage.addChild(playerGraphics);
+
+    const monsterSprites: Record<string, PIXI.Graphics> = {};
+    monsters.forEach(monster => {
+      const g = new PIXI.Graphics();
+      g.beginFill(0x00ff00); 
+      g.drawRect(0, 0, TILE_SIZE, TILE_SIZE);
+      g.endFill();
+      g.x = monster.position.x;
+      g.y = monster.position.y;
+      app.stage.addChild(g);
+      monsterSprites[monster.id] = g;
+    });
+
+    // LÓGICA DE CONTROLE MOBILE (Botão de Ataque Básico)
+    let isAttacking = false;
+    const attackButton = new PIXI.Graphics();
+    // ... (configuração do attackButton) ...
+    const buttonSize = 60;
+    const buttonPadding = 10;
+    const buttonX = app.screen.width - buttonSize - buttonPadding;
+    const buttonY = app.screen.height - buttonSize - buttonPadding;
+    attackButton.beginFill(0xAA0000); 
+    attackButton.drawCircle(buttonSize / 2, buttonSize / 2, buttonSize / 2);
+    attackButton.endFill();
+    attackButton.x = buttonX;
+    attackButton.y = buttonY;
+    attackButton.interactive = true; 
+    attackButton.cursor = 'pointer';
+    app.stage.addChild(attackButton);
+    attackButton.on('pointerdown', () => { isAttacking = true; });
+    attackButton.on('pointerup', () => { isAttacking = false; });
+    attackButton.on('pointerupoutside', () => { isAttacking = false; });
+    
+    // Movimento do player (Teclado)
+    const keys: Record<string, boolean> = {};
+    const handleKeyDown = (e: KeyboardEvent) => { keys[e.key] = true; };
+    const handleKeyUp = (e: KeyboardEvent) => { keys[e.key] = false; };
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    
+    const movePlayer = () => {
+      let newX = playerGraphics.x;
+      let newY = playerGraphics.y;
+
+      // Movimento baseado em Teclas (Desktop/Teste)
+      if (keys['ArrowUp']) newY -= 2;
+      if (keys['ArrowDown']) newY += 2;
+      if (keys['ArrowLeft']) newX -= 2;
+      if (keys['ArrowRight']) newX += 2;
+
+      // Colisão com tiles
+      const tileX = Math.floor(newX / TILE_SIZE);
+      const tileY = Math.floor(newY / TILE_SIZE);
+
+      if (map.tiles[tileY] && map.tiles[tileY][tileX].walkable) {
+        playerGraphics.x = newX;
+        playerGraphics.y = newY;
+
+        // checa portal
+        checkPortal({ 
+          ...player, 
+          position: { 
+            x: playerGraphics.x, 
+            y: playerGraphics.y 
+          } 
+        });
+      }
+      
+      // LÓGICA DE ATAQUE BÁSICO (Antiga)
+      if (keys[' '] || isAttacking) {
+        monsters.forEach(monster => {
+          if (!monster.alive) return;
+          const dx = Math.abs(playerGraphics.x - monster.position.x);
+          const dy = Math.abs(playerGraphics.y - monster.position.y);
+
+          if (dx < TILE_SIZE && dy < TILE_SIZE) {
+            monster.hp -= 10; // Dano de ataque básico (10)
+            console.log(`Atacando ${monster.name}. HP restante: ${monster.hp}`); 
+
+            if (monster.hp <= 0) {
+              monster.alive = false;
+              if (monsterSprites[monster.id]) {
+                app.stage.removeChild(monsterSprites[monster.id]);
+                delete monsterSprites[monster.id]; 
+              }
+              gainExp(monster.expDrop); 
+              console.log(`Você matou ${monster.name}!`); 
+
+              monster.loot.forEach(item => {
+                setPlayer(prev => ({
+                  ...prev,
+                  inventory: [...prev.inventory, item]
+                }));
+                console.log(`Você pegou: ${item.name}`);
+              });
+            }
+          }
+        });
+      } // Fim da LÓGICA DE ATAQUE BÁSICO
+      
+      // *** INÍCIO DA LÓGICA DE USO DE HABILIDADE (SKILL) ***
+      // Verifica se a tecla 'a' foi pressionada
+      if (keys['a']) {
+        const skill = player.skills[0];
+
+        // Certifica-se de que a skill existe e tem um cooldown definido
+        if (skill) {
+          const now = Date.now();
+          
+          // Verifica o cooldown (se lastUsed não existir ou o cooldown já tiver passado)
+          if (!skill.lastUsed || now - skill.lastUsed >= skill.cooldown) {
+            
+            // Aplica o dano da habilidade aos monstros
+            monsters.forEach(monster => {
+              if (!monster.alive) return;
+              
+              const dx = Math.abs(playerGraphics.x - monster.position.x);
+              const dy = Math.abs(playerGraphics.y - monster.position.y);
+              
+              if (dx < TILE_SIZE && dy < TILE_SIZE) {
+                monster.hp -= skill.damage; // Aplica dano da SKILL
+                console.log(`[SKILL] ${skill.name} atingiu ${monster.name}. HP restante: ${monster.hp}`);
+
+                if (monster.hp <= 0) {
+                  monster.alive = false;
+                  if (monsterSprites[monster.id]) {
+                    app.stage.removeChild(monsterSprites[monster.id]);
+                    delete monsterSprites[monster.id];
+                  }
+                  
+                  gainExp(monster.expDrop);
+                  console.log(`Você matou ${monster.name} com a skill!`);
+                  
+                  monster.loot.forEach(item => {
+                    setPlayer(prev => ({
+                      ...prev,
+                      inventory: [...prev.inventory, item]
+                    }));
+                    console.log(`Você pegou: ${item.name}`);
+                  });
+                }
+              }
+            });
+            
+            // Atualiza o timestamp da última utilização (necessário para o cooldown)
+            // IMPORTANTE: Isso não atualiza o estado do React (player), mas sim a referência local 
+            // dentro do useEffect. Para persistir o cooldown, você precisará usar `setPlayer` aqui.
+            skill.lastUsed = now; // <= ATENÇÃO: COOLDOWN LOCAL
+            
+            // Se você quiser que o cooldown persista no estado do React (e apareça na UI),
+            // você deve usar setPlayer, o que fará o componente re-renderizar, 
+            // mas pode causar mais trabalho de otimização de performance:
+            /*
+            setPlayer(prev => {
+                const updatedSkills = prev.skills.map(s => 
+                    s.name === skill.name ? { ...s, lastUsed: now } : s
+                );
+                return { ...prev, skills: updatedSkills };
+            });
+            */
+            
+            console.log(`Usou skill: ${skill.name}`);
+          } else {
+             console.log(`${skill.name} em cooldown. Tempo restante: ${((skill.cooldown - (now - skill.lastUsed)) / 1000).toFixed(1)}s`);
+          }
+        } else {
+            console.log("Player não tem skill na posição 0.");
+        }
+      } // Fim da LÓGICA DE HABILIDADE
+      // ----------------------------------------------------
+
+    };
+
+    const gameLoop = setInterval(movePlayer, 16);
+
+    return () => {
+      clearInterval(gameLoop);
+      app.destroy(true, true);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, [player, gainExp, setPlayer]); 
+
+  return <div ref={canvasRef}></div>;
+};
+
+export default GameCanvas;
